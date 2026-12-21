@@ -2,6 +2,7 @@ package sys
 
 import (
 	"sort"
+	"sync/atomic"
 	"time"
 )
 
@@ -10,20 +11,23 @@ type Options struct {
 	// GPULoadPath points at a sysfs file exposing GPU busy percent, for
 	// vendor kernels whose path is not auto-detected.
 	GPULoadPath string
+	// DockerSocket overrides the container engine socket path.
+	DockerSocket string
 }
 
 // Snapshot is one complete sample of the system.
 type Snapshot struct {
-	Time    time.Time
-	Host    HostInfo
-	CPU     CPUStats
-	Mem     MemStats
-	Accel   []Accel
-	Thermal Thermal
-	Mounts  []Mount
-	Blocks  []BlockDev
-	Net     []NetIf
-	Procs   []Proc
+	Time       time.Time
+	Host       HostInfo
+	CPU        CPUStats
+	Mem        MemStats
+	Accel      []Accel
+	Thermal    Thermal
+	Mounts     []Mount
+	Blocks     []BlockDev
+	Net        []NetIf
+	Containers Containers
+	Procs      []Proc
 }
 
 // Collector samples the system and keeps the previous counters needed for
@@ -38,11 +42,18 @@ type Collector struct {
 	prevNet  map[string]netRaw
 	prevProc map[int]procPrev
 	users    map[uint32]string
+
+	eng           atomic.Pointer[engine]
+	engineRetry   int
+	engineRetryAt time.Time
+	inspect       map[string]inspected
+	prevCtr       map[string]ctrRaw
+	ctrNames      map[string]string
 }
 
 // NewCollector builds a collector.
 func NewCollector(o Options) *Collector {
-	return &Collector{opts: o, host: staticHost(), parts: cpuParts()}
+	return &Collector{opts: o, host: staticHost(), parts: cpuParts(), inspect: map[string]inspected{}}
 }
 
 // Collect takes a sample. The first sample has zero rates.
@@ -67,6 +78,7 @@ func (c *Collector) Collect() *Snapshot {
 	s.Mounts = readMounts()
 	s.Blocks = c.readBlocks(secs)
 	s.Net = c.readNet(secs)
+	s.Containers = c.readContainers(secs, s.Mem.Total)
 	s.Procs = c.readProcs(secs, s.Mem.Total, s.Host.BootTime)
 	c.prevTime = now
 	return s

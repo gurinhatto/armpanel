@@ -25,7 +25,8 @@ func main() {
 	flag.Float64Var(&cfg.TempCrit, "temp-crit", 85, "temperature critical level in °C")
 	flag.BoolVar(&cfg.ShowKernel, "kthreads", false, "show kernel threads in the process view")
 	flag.StringVar(&opts.GPULoadPath, "gpu-load", "", "sysfs file with GPU busy % (if not auto-detected)")
-	initial := flag.String("view", "pulse", "start view: pulse, processes, cpu, gpu, memory, disks, network, thermal")
+	flag.StringVar(&opts.DockerSocket, "docker-socket", "", "container engine socket (default: $DOCKER_HOST, /var/run/docker.sock, podman sockets)")
+	initial := flag.String("view", "pulse", "start view: pulse, processes, cpu, gpu, memory, disks, network, thermal, containers")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "armpanel %s — K9s-style resource dashboard for ARM boards\n\nUsage: armpanel [flags]\n\n", version)

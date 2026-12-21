@@ -28,6 +28,14 @@ type Config struct {
 
 type hint struct{ key, desc string }
 
+// hideable views are left out of the tab strip while visible() is false.
+type hideable interface{ visible() bool }
+
+func (a *App) isVisible(i int) bool {
+	h, ok := a.views[i].(hideable)
+	return !ok || h.visible()
+}
+
 type view interface {
 	name() string
 	title() string
@@ -57,11 +65,13 @@ type App struct {
 
 	views      []view
 	cur        int
-	promptMode string // "", "cmd", "filter"
-	paused     bool
-	flashSeq   int
-	mu         sync.Mutex
-	refreshNow chan struct{}
+	promptMode string // "", "cmd", "filter", "exec"
+	// promptTarget receives the text of an "exec" prompt.
+	promptTarget func(string)
+	paused       bool
+	flashSeq     int
+	mu           sync.Mutex
+	refreshNow   chan struct{}
 }
 
 // New creates the dashboard.
@@ -83,6 +93,7 @@ func (a *App) Run(initial string) error {
 		newDiskView(a),
 		newNetView(a),
 		newThermalView(a),
+		newCtrView(a),
 	}
 
 	a.header = newCanvas("", a.drawHeader)
@@ -163,6 +174,7 @@ func (a *App) loop() {
 			a.snap = s
 			a.hist.add(s)
 			a.views[a.cur].update()
+			a.renderTabs()
 		})
 		select {
 		case <-t.C:
@@ -182,6 +194,10 @@ func (a *App) switchTo(i int) {
 	if i < 0 || i >= len(a.views) {
 		return
 	}
+	if a.snap != nil && !a.isVisible(i) && i != a.cur {
+		a.flash("no "+strings.ToLower(a.views[i].title())+" running", true)
+		return
+	}
 	a.cur = i
 	a.body.SwitchToPage(strconv.Itoa(i))
 	a.views[i].update()
@@ -192,9 +208,24 @@ func (a *App) switchTo(i int) {
 	}
 }
 
+// cycle moves to the next visible view in direction dir.
+func (a *App) cycle(dir int) {
+	n := len(a.views)
+	for i, j := 1, a.cur; i <= n; i++ {
+		j = (a.cur + dir*i + n) % n
+		if a.isVisible(j) {
+			a.switchTo(j)
+			return
+		}
+	}
+}
+
 func (a *App) renderTabs() {
 	var b strings.Builder
 	for i, v := range a.views {
+		if i != a.cur && !a.isVisible(i) {
+			continue
+		}
 		if i == a.cur {
 			fmt.Fprintf(&b, `["%d"][black:aqua:b] %d %s [-:-:-][""] `, i, i, v.title())
 		} else {
@@ -252,10 +283,10 @@ func (a *App) globalKeys(ev *tcell.EventKey) *tcell.EventKey {
 	}
 	switch ev.Key() {
 	case tcell.KeyTab:
-		a.switchTo((a.cur + 1) % len(a.views))
+		a.cycle(1)
 		return nil
 	case tcell.KeyBacktab:
-		a.switchTo((a.cur - 1 + len(a.views)) % len(a.views))
+		a.cycle(-1)
 		return nil
 	case tcell.KeyCtrlR:
 		a.triggerRefresh()
@@ -295,6 +326,8 @@ func (a *App) openPrompt(mode, initial string) {
 	if mode == "cmd" {
 		a.prompt.SetLabel("[orange::b]⚡> [-::-]")
 		a.prompt.SetTitle(" command: view name, q to quit ")
+	} else if mode == "exec" {
+		a.prompt.SetLabel("[orange::b]exec> [-::-]")
 	} else {
 		a.prompt.SetLabel("[aqua::b]/[-::-]")
 		a.prompt.SetTitle(" filter processes (name, cmd, user, pid) ")
@@ -375,6 +408,13 @@ func (a *App) promptDone(key tcell.Key) {
 		return
 	}
 	a.closePrompt()
+	if mode == "exec" {
+		if fn := a.promptTarget; fn != nil && text != "" {
+			a.promptTarget = nil
+			fn(text)
+		}
+		return
+	}
 	if mode != "cmd" || text == "" {
 		return
 	}
@@ -402,14 +442,31 @@ func (a *App) promptDone(key tcell.Key) {
 
 // ---- overlays -----------------------------------------------------------
 
+// center shows p at most w×h, centered, shrinking to fit small terminals.
 func center(p tview.Primitive, w, h int) tview.Primitive {
-	return tview.NewFlex().
-		AddItem(nil, 0, 1, false).
-		AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-			AddItem(nil, 0, 1, false).
-			AddItem(p, h, 0, true).
-			AddItem(nil, 0, 1, false), w, 0, true).
-		AddItem(nil, 0, 1, false)
+	return &centered{Box: tview.NewBox(), p: p, w: w, h: h}
+}
+
+type centered struct {
+	*tview.Box
+	p    tview.Primitive
+	w, h int
+}
+
+func (c *centered) Draw(s tcell.Screen) {
+	x, y, w, h := c.GetRect()
+	cw, ch := min(c.w, w-2), min(c.h, h-2)
+	c.p.SetRect(x+(w-cw)/2, y+(h-ch)/2, cw, ch)
+	c.p.Draw(s)
+}
+
+func (c *centered) Focus(delegate func(p tview.Primitive)) { delegate(c.p) }
+func (c *centered) HasFocus() bool                         { return c.p.HasFocus() }
+func (c *centered) InputHandler() func(*tcell.EventKey, func(tview.Primitive)) {
+	return c.p.InputHandler()
+}
+func (c *centered) MouseHandler() func(tview.MouseAction, *tcell.EventMouse, func(tview.Primitive)) (bool, tview.Primitive) {
+	return c.p.MouseHandler()
 }
 
 func (a *App) showOverlay(name string, p tview.Primitive) {
@@ -455,8 +512,8 @@ func (a *App) showHelp() {
 	section := func(t string) { fmt.Fprintf(&b, "\n[orange::b]%s[-::-]\n", t) }
 	row := func(k, d string) { fmt.Fprintf(&b, "  [dodgerblue::b]%-14s[-::-] [white]%s\n", tview.Escape(k), d) }
 	section("GENERAL")
-	row("0-7 / Tab", "switch view (Shift-Tab goes back)")
-	row(":", "command prompt (:proc :cpu :gpu :mem :disk :net :temp :q)")
+	row("0-8 / Tab", "switch view (Shift-Tab goes back); 8 = Containers, shown while any run")
+	row(":", "command prompt (:proc :cpu :gpu :mem :disk :net :temp :ctr :q)")
 	row("space", "pause / resume refresh")
 	row("ctrl-r", "refresh now")
 	row("?", "this help")
@@ -470,12 +527,25 @@ func (a *App) showHelp() {
 	row("t", "show / hide kernel threads")
 	row("C M P N U T A I", "sort by CPU, MEM, PID, NAME, USER, THREADS, AGE, IO")
 	row("j k g G", "move (vim style), also arrows/PgUp/PgDn")
+	section("CONTAINERS")
+	row("l", "logs (live; f follow, w wrap, t timestamps, 0 all history)")
+	row("s", "shell inside the container (bash, else sh); exit to return")
+	row("e", "exec a one-off command inside the container")
+	row("u / x / r", "start / stop / restart")
+	row("z", "pause or resume")
+	row("ctrl-k", "kill (SIGKILL)")
+	row("ctrl-d", "remove (forced if running)")
+	row("i", "inspect: raw engine JSON")
+	row("enter / d", "describe (limits, ports, mounts, processes)")
+	row("p", "open its processes in the Processes tab")
+	row("a", "show stopped containers too")
+	row("C M N T I", "sort by CPU, MEM, NAME, NET traffic, DISK IO")
 	section("THRESHOLDS")
 	fmt.Fprintf(&b, "  [white]Process CPU ≥ [orangered]%.0f%%[white] of one core or MEM ≥ [orangered]%.0f%%[white] of RAM is flagged.\n",
 		a.cfg.CPUThreshold, a.cfg.MemThreshold)
 	fmt.Fprintf(&b, "  [white]Temperature warn [darkorange]%.0f°C[white], critical [orangered]%.0f°C[white].\n", a.cfg.TempWarn, a.cfg.TempCrit)
 	b.WriteString("  [gray]Change with --cpu-threshold, --mem-threshold, --temp-warn, --temp-crit.\n")
-	a.showText("help", "Help", b.String(), 86, 30)
+	a.showText("help", "Help", b.String(), 86, 44)
 }
 
 // ---- header -------------------------------------------------------------
@@ -490,7 +560,7 @@ var logo = []string{
 func (a *App) drawHeader(s tcell.Screen, x, y, w, h int) {
 	// Logo on the right, like K9s.
 	logoW := 41
-	if w > 100 {
+	if w >= 150 { // narrower terminals give the space to key hints
 		for i, l := range logo {
 			put(s, x+w-logoW, y+i, logoW, "[orange::b]"+tview.Escape(l))
 		}
@@ -526,6 +596,13 @@ func (a *App) drawHeader(s tcell.Screen, x, y, w, h int) {
 	}
 	// Key hints in columns, K9s style.
 	hs := append([]hint{}, a.views[a.cur].hints()...)
+	if _, ok := a.views[a.cur].(*simpleView); ok {
+		for i, v := range a.views {
+			if _, hid := v.(hideable); hid && a.isVisible(i) {
+				hs = append(hs, hint{fmt.Sprint(i), v.title()})
+			}
+		}
+	}
 	hs = append(hs, hint{":", "Command"}, hint{"?", "Help"}, hint{"space", "Pause"}, hint{"q", "Quit"})
 	colW := 22
 	hx := x + infoW + 2

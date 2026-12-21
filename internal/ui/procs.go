@@ -134,6 +134,7 @@ func (v *procView) update() {
 		if f != "" && !strings.Contains(strings.ToLower(p.Name), f) &&
 			!strings.Contains(strings.ToLower(p.Cmd), f) &&
 			!strings.Contains(strings.ToLower(p.User), f) &&
+			!strings.Contains(strings.ToLower(p.Container), f) &&
 			strconv.Itoa(p.PID) != f {
 			continue
 		}
@@ -198,7 +199,13 @@ func (v *procView) update() {
 
 	t := v.table
 	t.Clear()
-	for c, col := range procCols {
+	// The CONTAINER column only appears while containers are running.
+	showCtr := len(s.Containers.Running()) > 0
+	cols := procCols
+	if showCtr {
+		cols = withCtrCol(procCols)
+	}
+	for c, col := range cols {
 		label := col.name
 		if col.sort != "" && col.sort == v.sortBy && (col.name != "RSS" && col.name != "WRITE/s") {
 			if v.desc {
@@ -261,12 +268,15 @@ func (v *procView) update() {
 			p.Name,
 			cmd,
 		}
+		if showCtr {
+			vals = append(vals[:12], append([]string{p.Container}, vals[12:]...)...)
+		}
 		for c, val := range vals {
 			cell := tview.NewTableCell(tview.Escape(val)).SetTextColor(color).SetBackgroundColor(cBg)
-			if procCols[c].right {
+			if cols[c].right {
 				cell.SetAlign(tview.AlignRight)
 			}
-			if procCols[c].name == "COMMAND" {
+			if cols[c].name == "COMMAND" {
 				cell.SetExpansion(1)
 			}
 			t.SetCell(i+1, c, cell)
@@ -425,4 +435,16 @@ func truncate(s string, n int) string {
 		return string(r[:n-1]) + "…"
 	}
 	return s
+}
+
+// withCtrCol returns the process columns with CONTAINER inserted before NAME.
+func withCtrCol(cols []procCol) []procCol {
+	out := make([]procCol, 0, len(cols)+1)
+	for _, c := range cols {
+		if c.name == "NAME" {
+			out = append(out, procCol{"CONTAINER", "", false})
+		}
+		out = append(out, c)
+	}
+	return out
 }

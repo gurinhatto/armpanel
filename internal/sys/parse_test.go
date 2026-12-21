@@ -1,6 +1,11 @@
 package sys
 
-import "testing"
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestParseLoad(t *testing.T) {
 	cases := map[string]float64{
@@ -60,5 +65,58 @@ func TestMisc(t *testing.T) {
 	}
 	if rate(10, 20, 1) != 0 || rate(30, 10, 2) != 10 {
 		t.Error("rate")
+	}
+}
+
+func TestFindHexID(t *testing.T) {
+	id := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	cases := map[string]string{
+		"0::/system.slice/docker-" + id + ".scope": id,
+		"12:memory:/docker/" + id:                  id,
+		"0::/kubepods/besteffort/pod1/" + id:       id,
+		"0::/user.slice/user-1000.slice":           "",
+		"0::/docker/" + id + "f":                   "", // 65 chars is not an ID
+	}
+	for in, want := range cases {
+		if got := findHexID(in); got != want {
+			t.Errorf("findHexID(%q) = %q want %q", in, got, want)
+		}
+	}
+}
+
+func TestStrList(t *testing.T) {
+	var in apiInspect
+	for _, js := range []string{
+		`{"Config":{"Cmd":["nginx","-g","daemon off;"],"Entrypoint":null}}`,
+		`{"Config":{"Cmd":"nginx -g","Entrypoint":["/docker-entrypoint.sh"]}}`,
+	} {
+		if err := json.Unmarshal([]byte(js), &in); err != nil {
+			t.Fatalf("decode %s: %v", js, err)
+		}
+		if len(in.Config.Cmd) == 0 {
+			t.Errorf("Cmd empty for %s", js)
+		}
+	}
+}
+
+func TestDemux(t *testing.T) {
+	frame := func(stream byte, s string) []byte {
+		h := []byte{stream, 0, 0, 0, 0, 0, 0, byte(len(s))}
+		return append(h, s...)
+	}
+	var in []byte
+	in = append(in, frame(1, "hello\nwor")...)
+	in = append(in, frame(2, "oops\n")...)
+	in = append(in, frame(1, "ld\nlast")...)
+	var got []string
+	err := demux(bytes.NewReader(in), func(isErr bool, line string) {
+		if isErr {
+			line = "E:" + line
+		}
+		got = append(got, line)
+	})
+	want := []string{"hello", "E:oops", "world", "last"}
+	if err != nil || strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("demux = %q, %v; want %q", got, err, want)
 	}
 }

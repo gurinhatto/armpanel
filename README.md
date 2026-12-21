@@ -32,12 +32,13 @@ reads `/proc` and `/sys` directly.
 | `5` | **Disks** | Filesystem usage, and IO per block device (eMMC, SD card, NVMe, USB) with throughput, IOPS and how busy each device is. |
 | `6` | **Network** | Interfaces with rx/tx rates, totals and addresses, plus a throughput chart. |
 | `7` | **Thermal** | Every thermal zone with its trip points (passive, hot, critical), cooling devices, fans, and a history chart with lines at your warn and critical levels. |
+| `8` | **Containers** | Appears while any container exists. Shows running containers by default; press `a` to include stopped ones. Lists Docker, Podman or containerd containers with CPU% and CPU limit, memory and memory limit, PIDs, network rx/tx, disk read/write and ports. Below the table are CPU, memory, network and disk charts for the selected container. |
 
 ## Keys
 
 | Key | Action |
 |-----|--------|
-| `0`–`7`, `Tab`, `Shift-Tab` | switch view (you can also click a tab) |
+| `0`–`8`, `Tab`, `Shift-Tab` | switch view (you can also click a tab) |
 | `:` | command prompt, for example `:proc`, `:cpu`, `:gpu`, `:mem`, `:disk`, `:net`, `:temp`, `:q` |
 | `space` | pause or resume refreshing |
 | `ctrl-r` | refresh now |
@@ -51,6 +52,19 @@ reads `/proc` and `/sys` directly.
 | `o` | show only the processes over the thresholds |
 | `t` | show or hide kernel threads |
 | `C M P N U T A I` (Shift + letter) | sort by CPU, MEM, PID, NAME, USER, THREADS, AGE or IO; press again to reverse |
+| **Containers** | |
+| `l` | logs: live stream with stderr in orange (`f` follow, `w` wrap, `t` timestamps, `0` full history, `c` clear, `esc` close) |
+| `s` | shell inside the container (bash if the image has it, else sh); `exit` to return to armpanel |
+| `e` | exec a one-off command inside the container and show its output |
+| `u` / `x` / `r` | start / stop / restart (stop and restart ask first) |
+| `z` | pause or resume |
+| `ctrl-k` | kill (SIGKILL, asks first) |
+| `ctrl-d` | remove (forced if running, asks first; named volumes are kept) |
+| `i` | inspect: the engine's raw JSON |
+| `enter`, `d` | describe: command, limits, IPs, ports, mounts, cgroup, and the processes inside it |
+| `p` | open the container's processes in the Processes tab, filtered to that container |
+| `a` | show stopped containers too |
+| `C M N T I` (Shift + letter) | sort by CPU, MEM, NAME, NET traffic or DISK IO |
 
 ## "More resources than expected"
 
@@ -65,6 +79,33 @@ Processes that are over a threshold always appear, even when they are kernel
 threads that are normally hidden. In Pulse, the title of the top-processes
 panel counts them. armpanel never kills anything on its own; you always confirm
 first. It refuses to signal PID 1, kernel threads and itself.
+
+## Containers
+
+When containers exist, armpanel adds an `8 Containers` tab. Stopped containers
+keep the tab so you can start them again. While any are running, Pulse also
+gets a Containers panel and Processes gets a CONTAINER column.
+
+* **Discovery and actions** go through the Docker Engine API on its unix
+  socket. Podman's Docker-compatible socket works too. Stop waits up to
+  10 s and then kills, just like `docker stop`.
+* **Logs** stream from the engine API inside armpanel. **Shell and exec**
+  pause the dashboard and hand your terminal to `docker exec -it` (or
+  `podman`), so the `docker` or `podman` CLI must be installed on the board.
+  For containers found without an engine, armpanel uses `nsenter` as root.
+* **Usage numbers** come straight from each container's cgroup (v1 or v2) and
+  its network namespace (`/proc/<pid>/net/dev`). This is fast and works the
+  same for every runtime. Memory leaves out reclaimable page cache, as
+  `docker stats` does. CPU is a percentage of one core. Containers on the host
+  network show `host` instead of rates.
+* **Without access to the socket** (not root and not in the `docker` group),
+  armpanel finds containers by scanning the cgroup tree. That includes
+  containerd and k3s. Containers then show by short ID, and stop or kill
+  sends SIGTERM or SIGKILL to the container's init process. Logs, start,
+  restart, pause, remove and inspect need the API.
+* **A container is flagged** when it reaches 90% of its own CPU or memory
+  limit, because that is when it gets throttled or OOM-killed. A container
+  with no limit is flagged at the same thresholds as a process.
 
 ## Install
 
@@ -107,8 +148,9 @@ docker run --rm -v "$PWD:/src" -w /src golang:1.25 make arm64
 --temp-warn 70         °C warning level
 --temp-crit 85         °C critical level
 --gpu-load <path>      sysfs file with GPU busy %, when it isn't auto-detected
+--docker-socket <path>  container engine socket (default: $DOCKER_HOST, /var/run/docker.sock, podman sockets)
 --kthreads             show kernel threads by default
---view pulse           start view (pulse, processes, cpu, gpu, memory, disks, network, thermal)
+--view pulse           start view (pulse, processes, cpu, gpu, memory, disks, network, thermal, containers)
 --version
 ```
 

@@ -47,7 +47,11 @@ type History struct {
 	Ifaces  map[string]*[2]ring
 	DiskR   ring
 	DiskW   ring
+	Ctr     map[string]*ctrHist
 }
+
+// ctrHist is the per-container time series.
+type ctrHist struct{ CPU, Mem, Rx, Tx, Rd, Wr ring }
 
 func newHistory() *History {
 	return &History{
@@ -55,6 +59,7 @@ func newHistory() *History {
 		Temps:  map[string]*ring{},
 		Accel:  map[string]*ring{},
 		Ifaces: map[string]*[2]ring{},
+		Ctr:    map[string]*ctrHist{},
 	}
 }
 
@@ -112,4 +117,24 @@ func (h *History) add(s *sys.Snapshot) {
 	}
 	h.DiskR.push(rd)
 	h.DiskW.push(wr)
+	seen := map[string]bool{}
+	for _, ct := range s.Containers.Running() {
+		seen[ct.ID] = true
+		ch, ok := h.Ctr[ct.ID]
+		if !ok {
+			ch = &ctrHist{}
+			h.Ctr[ct.ID] = ch
+		}
+		ch.CPU.push(ct.CPU)
+		ch.Mem.push(float64(ct.MemUsage))
+		ch.Rx.push(ct.NetRxBps)
+		ch.Tx.push(ct.NetTxBps)
+		ch.Rd.push(ct.BlkRBps)
+		ch.Wr.push(ct.BlkWBps)
+	}
+	for id := range h.Ctr {
+		if !seen[id] {
+			delete(h.Ctr, id)
+		}
+	}
 }

@@ -15,24 +15,25 @@ const clkTck = 100
 
 // Proc is one process.
 type Proc struct {
-	PID      int
-	PPID     int
-	Name     string
-	Cmd      string
-	User     string
-	UID      uint32
-	State    string
-	Nice     int
-	Threads  int
-	CPU      float64 // percent of ONE core (like top); can exceed 100
-	RSS      uint64
-	VSZ      uint64
-	MemPct   float64
-	Start    time.Time
-	ReadBps  float64 // -1 = not readable (needs root)
-	WriteBps float64
-	LastCPU  int
-	Kernel   bool // kernel thread
+	PID       int
+	PPID      int
+	Name      string
+	Cmd       string
+	User      string
+	UID       uint32
+	State     string
+	Nice      int
+	Threads   int
+	CPU       float64 // percent of ONE core (like top); can exceed 100
+	RSS       uint64
+	VSZ       uint64
+	MemPct    float64
+	Start     time.Time
+	ReadBps   float64 // -1 = not readable (needs root)
+	WriteBps  float64
+	LastCPU   int
+	Kernel    bool   // kernel thread
+	Container string // container name, "" on the host
 }
 
 type procPrev struct {
@@ -94,6 +95,9 @@ func (c *Collector) readProcs(secs float64, memTotal uint64, boot time.Time) []P
 				p.UID = st.Uid
 				p.User = c.userName(st.Uid)
 			}
+		}
+		if len(c.ctrNames) > 0 && !p.Kernel {
+			p.Container = c.containerOfPid(n)
 		}
 		if cl, err := os.ReadFile(base + "/cmdline"); err == nil && len(cl) > 0 {
 			p.Cmd = strings.TrimSpace(strings.ReplaceAll(string(cl), "\x00", " "))

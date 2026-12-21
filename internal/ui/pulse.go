@@ -56,15 +56,26 @@ func newPulseView(a *App) view {
 	dsk := newCanvas("Disks", a.pulseDisks)
 	net := newCanvas("Network", a.pulseNet)
 	top := newCanvas("Top processes", a.pulseTop)
+	ctr := newCanvas("Containers", a.pulseContainers)
 
-	g := tview.NewGrid().SetRows(0, 0, 0).SetColumns(0, 0, 0).
-		AddItem(cpu, 0, 0, 1, 2, 0, 0, true).
-		AddItem(thm, 0, 2, 1, 1, 0, 0, false).
-		AddItem(mem, 1, 0, 1, 1, 0, 0, false).
-		AddItem(acc, 1, 1, 1, 1, 0, 0, false).
-		AddItem(dsk, 1, 2, 1, 1, 0, 0, false).
-		AddItem(net, 2, 0, 1, 1, 0, 0, false).
-		AddItem(top, 2, 1, 1, 2, 0, 0, false)
+	g := tview.NewGrid().SetRows(0, 0, 0).SetColumns(0, 0, 0)
+	// layout puts a Containers panel on the bottom row while any are running.
+	hasCtr := false
+	layout := func() {
+		g.Clear().
+			AddItem(cpu, 0, 0, 1, 2, 0, 0, true).
+			AddItem(thm, 0, 2, 1, 1, 0, 0, false).
+			AddItem(mem, 1, 0, 1, 1, 0, 0, false).
+			AddItem(acc, 1, 1, 1, 1, 0, 0, false).
+			AddItem(dsk, 1, 2, 1, 1, 0, 0, false).
+			AddItem(net, 2, 0, 1, 1, 0, 0, false)
+		if hasCtr {
+			g.AddItem(top, 2, 1, 1, 1, 0, 0, false).AddItem(ctr, 2, 2, 1, 1, 0, 0, false)
+		} else {
+			g.AddItem(top, 2, 1, 1, 2, 0, 0, false)
+		}
+	}
+	layout()
 	// Narrow terminals: stack vertically.
 	g.SetMinSize(4, 30)
 
@@ -75,6 +86,24 @@ func newPulseView(a *App) view {
 			s := a.snap
 			if s == nil {
 				return
+			}
+			if has := len(s.Containers.Running()) > 0; has != hasCtr {
+				hasCtr = has
+				layout()
+			}
+			if hasCtr {
+				near := 0
+				running := s.Containers.Running()
+				for _, ct := range running {
+					if a.ctrLevel(ct) == 2 {
+						near++
+					}
+				}
+				t := fmt.Sprintf("[aqua::b]Containers[white] [aqua]%d [gray::-](press 8)", len(running))
+				if near > 0 {
+					t = fmt.Sprintf("[aqua::b]Containers[white] [aqua]%d [orangered::b]⚠ %d hot", len(running), near)
+				}
+				ctr.setTitle(t)
 			}
 			cpu.setTitle(fmt.Sprintf("[aqua::b]CPU[white] [%s]%.0f%%", pctColor(s.CPU.Total), s.CPU.Total))
 			mem.setTitle(fmt.Sprintf("[aqua::b]Memory[white] [%s]%.0f%%", pctColor(s.Mem.UsedPct), s.Mem.UsedPct))
